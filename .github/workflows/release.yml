@@ -1,4 +1,4 @@
-# Builds installers for the card reader app when a GitHub release is published,
+# Builds installers for "Reisekort til utklippstavle" when a GitHub release is published,
 # and attaches them to that release.
 #
 # Release tags must look like v1.2.3 (plain numbers): the version goes into the
@@ -126,13 +126,13 @@ jobs:
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
           mkdir -p target/universal-apple-darwin/release
-          lipo -create -output target/universal-apple-darwin/release/card-reader \
-            target/aarch64-apple-darwin/release/card-reader \
-            target/x86_64-apple-darwin/release/card-reader
-          lipo -info target/universal-apple-darwin/release/card-reader
+          lipo -create -output target/universal-apple-darwin/release/reisekort-til-utklippstavle \
+            target/aarch64-apple-darwin/release/reisekort-til-utklippstavle \
+            target/x86_64-apple-darwin/release/reisekort-til-utklippstavle
+          lipo -info target/universal-apple-darwin/release/reisekort-til-utklippstavle
           cargo packager --release --target universal-apple-darwin --formats dmg --out-dir dist
           mkdir -p upload
-          mv dist/*.dmg "upload/AtB-Card-Reader-$VERSION-macOS.dmg"
+          mv dist/*.dmg "upload/Reisekort-til-utklippstavle-$VERSION-macOS.dmg"
 
       # ---------- Windows: setup .exe (no admin needed) and .msi (for IT deployment) ----------
 
@@ -142,8 +142,8 @@ jobs:
           cargo build --release
           cargo packager --release --formats nsis,wix --out-dir dist
           mkdir -p upload
-          mv dist/*-setup.exe "upload/AtB-Card-Reader-$VERSION-Windows-setup.exe"
-          mv dist/*.msi "upload/AtB-Card-Reader-$VERSION-Windows.msi"
+          mv dist/*-setup.exe "upload/Reisekort-til-utklippstavle-$VERSION-Windows-setup.exe"
+          mv dist/*.msi "upload/Reisekort-til-utklippstavle-$VERSION-Windows.msi"
 
       # ---------- Linux: .deb and AppImage ----------
 
@@ -155,8 +155,8 @@ jobs:
           cargo build --release
           cargo packager --release --formats deb,appimage --out-dir dist
           mkdir -p upload
-          mv dist/*.deb "upload/AtB-Card-Reader-$VERSION-Linux-amd64.deb"
-          mv dist/*.AppImage "upload/AtB-Card-Reader-$VERSION-Linux-x86_64.AppImage"
+          mv dist/*.deb "upload/Reisekort-til-utklippstavle-$VERSION-Linux-amd64.deb"
+          mv dist/*.AppImage "upload/Reisekort-til-utklippstavle-$VERSION-Linux-x86_64.AppImage"
 
       - name: Attach to release
         env:

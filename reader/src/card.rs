@@ -57,8 +57,14 @@ pub fn group(full: &str) -> String {
     format!("{} {} {}", &full[..4], &full[4..8], &full[8..])
 }
 
+/// A serial whose length the registration form won't accept.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnexpectedSerialLength {
+    pub serial: String,
+}
+
 /// What to put on the clipboard. Refuses serials the form won't accept.
-pub fn text_to_copy(serial: u32, full: bool) -> Result<String, String> {
+pub fn text_to_copy(serial: u32, full: bool) -> Result<String, UnexpectedSerialLength> {
     if full {
         return Ok(full_number(serial));
     }
@@ -66,12 +72,7 @@ pub fn text_to_copy(serial: u32, full: bool) -> Result<String, String> {
     if ACCEPTED_SERIAL_DIGITS.contains(&text.len()) {
         Ok(text)
     } else {
-        Err(format!(
-            "Serial {text} has {} digits; the form accepts {}–{}.",
-            text.len(),
-            ACCEPTED_SERIAL_DIGITS.start(),
-            ACCEPTED_SERIAL_DIGITS.end()
-        ))
+        Err(UnexpectedSerialLength { serial: text })
     }
 }
 
@@ -124,26 +125,48 @@ fn desfire(card: &Card, cmd: u8, params: &[u8]) -> Result<Vec<u8>, CardError> {
     }
 }
 
-pub fn read_serial(card: &Card) -> Result<u32, String> {
+/// Why a presented card couldn't be read. Details are technical (for logs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadError {
+    /// The card has no AtB application.
+    NotTravelCard,
+    /// The card stopped answering, usually because it moved.
+    LostContact(String),
+    /// The card answered, but reading the number failed.
+    ReadFailed(String),
+    /// The public file was shorter than expected.
+    DataTooShort,
+    /// Couldn't open a connection to the card at all.
+    ConnectFailed(String),
+}
+
+pub fn read_serial(card: &Card) -> Result<u32, ReadError> {
     match desfire(card, 0x5A, &APP_ID) {
         Ok(_) => {}
-        Err(CardError::Pcsc(e)) => return Err(format!("Lost contact with the card ({e}). Hold it still and try again.")),
-        Err(_) => return Err("This doesn't look like an AtB travel card.".into()),
+        Err(CardError::Pcsc(e)) => return Err(ReadError::LostContact(e.to_string())),
+        Err(_) => return Err(ReadError::NotTravelCard),
     }
     let data = desfire(card, 0xBD, &[PUBLIC_FILE, 0, 0, 0, 0, 0, 0])
-        .map_err(|e| format!("Could not read the card number ({e})."))?;
-    serial_from_public_file(&data).ok_or_else(|| "Card data was shorter than expected.".into())
+        .map_err(|e| ReadError::ReadFailed(e.to_string()))?;
+    serial_from_public_file(&data).ok_or(ReadError::DataTooShort)
 }
 
 // MARK: - Watching readers
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReaderStatus {
+    NoReader,
+    Waiting,
+    /// The OS smart card service is unavailable; details for logs.
+    ServiceUnavailable(String),
+}
+
 pub enum Event {
-    /// Reader status changed (e.g. "Waiting for card…").
-    Status(String),
+    Status(ReaderStatus),
     /// A card was read.
     Read { serial: u32 },
     /// A card was presented but couldn't be read.
-    Error(String),
+    Error(ReadError),
 }
 
 /// Watches all readers and reports every card insertion. Handles readers
@@ -155,7 +178,7 @@ pub fn watch(mut on_event: impl FnMut(Event) -> bool) {
         match watch_with_context(&mut on_event) {
             Ok(()) => return,
             Err(e) => {
-                if !on_event(Event::Status(format!("Smart card service unavailable ({e}); retrying…"))) {
+                if !on_event(Event::Status(ReaderStatus::ServiceUnavailable(e.to_string()))) {
                     return;
                 }
                 sleep(Duration::from_secs(2));
@@ -168,7 +191,7 @@ fn watch_with_context(on_event: &mut impl FnMut(Event) -> bool) -> Result<(), pc
     let ctx = Context::establish(Scope::User)?;
     let mut names_buf = vec![0u8; 4096];
     let mut states: Vec<ReaderState> = Vec::new();
-    let mut last_status = String::new();
+    let mut last_status: Option<ReaderStatus> = None;
 
     loop {
         let names: Vec<CString> = match ctx.list_readers(&mut names_buf) {
@@ -183,12 +206,12 @@ fn watch_with_context(on_event: &mut impl FnMut(Event) -> bool) -> Result<(), pc
             }
         }
 
-        let status = if names.is_empty() { "No card reader connected" } else { "Waiting for card…" };
-        if status != last_status {
-            if !on_event(Event::Status(status.into())) {
+        let status = if names.is_empty() { ReaderStatus::NoReader } else { ReaderStatus::Waiting };
+        if last_status.as_ref() != Some(&status) {
+            last_status = Some(status.clone());
+            if !on_event(Event::Status(status)) {
                 return Ok(());
             }
-            last_status = status.into();
         }
 
         if states.is_empty() {
@@ -212,9 +235,9 @@ fn watch_with_context(on_event: &mut impl FnMut(Event) -> bool) -> Result<(), pc
                 let event = match ctx.connect(state.name(), ShareMode::Shared, Protocols::ANY) {
                     Ok(card) => match read_serial(&card) {
                         Ok(serial) => Event::Read { serial },
-                        Err(msg) => Event::Error(msg),
+                        Err(e) => Event::Error(e),
                     },
-                    Err(e) => Event::Error(format!("Could not connect to the card ({e}).")),
+                    Err(e) => Event::Error(ReadError::ConnectFailed(e.to_string())),
                 };
                 if !on_event(event) {
                     return Ok(());

@@ -1,8 +1,8 @@
 [package]
-name = "card-reader"
+name = "reisekort-til-utklippstavle"
 version = "0.1.0"
 edition = "2024"
-description = "Copies the number of an AtB travel card to the clipboard when it is scanned."
+description = "Kopierer nummeret på et AtB-reisekort til utklippstavlen når kortet skannes."
 authors = ["AtB"]
 
 [dependencies]
@@ -12,8 +12,12 @@ auto-launch = "0.6.0"
 dirs = "7.0.0"
 notify-rust = "4.19.0"
 pcsc = "2.9.0"
+sys-locale = "0.3.2"
 tao = "0.38.0"
 tray-icon = "0.27.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6.1"
 
 [profile.release]
 strip = true
@@ -21,8 +25,8 @@ lto = true
 
 # Installers, built with `cargo packager --release`. See .github/workflows/release.yml.
 [package.metadata.packager]
-product-name = "AtB Card Reader"
-identifier = "no.atb.card-reader"
+product-name = "Reisekort til utklippstavle"
+identifier = "no.atb.reisekort-til-utklippstavle"
 publisher = "AtB"
 category = "Utility"
 icons = [
