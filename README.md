@@ -14,6 +14,29 @@ typing it in.
 
 That's it. There is no window to open and nothing to click in the app.
 
+## Which card reader to buy
+
+You need a USB card reader that reads cards **without contact (NFC)**. The
+safe choice is the one the app was tested with:
+
+- **ACS ACR1252U** (the newer **ACR1552U** should work too)
+
+Other readers work if the product description says **contactless / NFC**,
+**PC/SC** and **CCID** (sometimes written "driverless" or "plug and play").
+If you're buying many readers of a different model, test one with a travel card
+first.
+
+These will **not** work:
+
+| Reader | Why not |
+|---|---|
+| Readers with a slot you push a card into (for ID cards or BankID) | The travel card has to be held against the reader, not pushed into it. |
+| Cheap "USB RFID readers" that type the number like a keyboard | They don't let the app read the card. |
+| Readers for 125 kHz access badges | Wrong kind of card. |
+| ACS ACR122U | An older model that is unreliable on newer Macs and on Linux. |
+
+You don't need to install any software from the reader's manufacturer.
+
 ## Installing
 
 Download the installer for your computer from the
@@ -124,10 +147,26 @@ up to 10 digits; current serials are around 600 million.
 
 ### Card readers
 
-Any PC/SC reader with a contactless (NFC) slot should work. Development used an
-**ACS ACR1252U**. It uses the standard USB CCID protocol, so the drivers
-built into macOS, Windows and Linux handle it and no vendor software is
-needed.
+The app talks to readers only through PC/SC and doesn't depend on any
+particular model. A reader works if it:
+
+- reads **ISO 14443 contactless cards at 13.56 MHz** (the card is a MIFARE
+  DESFire), and passes APDUs through to the card, as every PC/SC contactless
+  reader does;
+- is a **USB CCID** device, so the CCID drivers built into macOS, Windows
+  ("Microsoft Usbccid Smartcard Reader") and Linux (pcsc-lite's `libccid`)
+  handle it without vendor software.
+
+| Reader | Status |
+|---|---|
+| ACS ACR1252U | Tested (development reader) |
+| ACS ACR1552U, Identiv uTrust 3700 F, HID OMNIKEY 5022 CL | Should work (CCID, contactless); untested |
+| ACS ACR122U | Avoid: not fully CCID-compliant, unreliable on recent macOS, and on Linux the kernel `pn533` NFC driver grabs it unless blacklisted |
+| Contact-only, 125 kHz, or keyboard-emulating ("HID keyboard wedge") readers | Won't work: they can't present a DESFire card to PC/SC |
+
+The app watches every connected reader, so dual-interface readers (contact
+slot + contactless) and laptops with a built-in contact slot are fine. The
+contact slot just never sees a card.
 
 ### Repository layout
 

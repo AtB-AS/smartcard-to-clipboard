@@ -6,7 +6,6 @@ description = "Kopierer nummeret på et AtB-reisekort til utklippstavlen når ko
 authors = ["AtB"]
 
 [dependencies]
-anyhow = "1.0.105"
 arboard = "3.7.0"
 auto-launch = "0.6.0"
 dirs = "7.0.0"
