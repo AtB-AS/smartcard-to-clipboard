@@ -1,20 +1,31 @@
 //! Tray app: scan an AtB travel card, get its number on the clipboard.
 //!
-//! `card-reader --once` waits for one card, prints the numbers and exits
-//! (handy for testing without the tray UI).
+//! `reisekort-til-utklippstavle --once` waits for one card, prints the numbers
+//! and exits (handy for testing without the tray UI).
 
 // No console window for release builds on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod card;
+mod i18n;
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use auto_launch::{AutoLaunch, AutoLaunchBuilder, MacOSLaunchMode};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
-use auto_launch::{AutoLaunch, AutoLaunchBuilder, MacOSLaunchMode};
+
+use card::ReaderStatus;
+use i18n::{Lang, LangChoice, Msg};
+
+const APP_NAME: &str = "Reisekort til utklippstavle";
+/// Same as `identifier` in Cargo.toml; the installers put it on the shortcuts.
+#[cfg(windows)]
+const APP_ID: &str = "no.atb.reisekort-til-utklippstavle";
 
 enum UserEvent {
     Card(card::Event),
@@ -28,6 +39,8 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     set_notification_identity();
+    #[cfg(windows)]
+    register_notification_identity();
 
     #[allow(unused_mut)]
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -48,78 +61,89 @@ fn main() {
         card::watch(|ev| card_proxy.send_event(UserEvent::Card(ev)).is_ok());
     });
 
-    let status_item = MenuItem::new("Starting…", false, None);
-    let last_item = MenuItem::new("Nothing copied yet", false, None);
-    let full_item = CheckMenuItem::new("Copy full 16-digit number instead of serial", true, false, None);
+    let mut settings = Settings::load();
     let autostart = autostart();
     if let Some(a) = &autostart {
         enable_autostart_on_first_run(a);
     }
-    let autostart_item = CheckMenuItem::new(
-        "Start automatically at login",
-        autostart.is_some(),
-        autostart.as_ref().is_some_and(|a| a.is_enabled().unwrap_or(false)),
-        None,
-    );
-    let quit_item = MenuItem::new("Quit", true, None);
-    let menu = Menu::new();
-    menu.append_items(&[
-        &status_item,
-        &last_item,
-        &PredefinedMenuItem::separator(),
-        &full_item,
-        &autostart_item,
-        &PredefinedMenuItem::separator(),
-        &quit_item,
-    ])
-    .expect("build menu");
+    let (ui, menu) = Ui::new(&settings, &autostart);
+
+    let mut status: Option<ReaderStatus> = None;
+    let mut last_copied: Option<String> = None;
+    ui.apply(&settings, status.as_ref(), last_copied.as_deref());
 
     let mut tray: Option<TrayIcon> = None;
     let mut clipboard: Option<arboard::Clipboard> = None;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let lang = settings.language.resolve();
         match event {
             // The tray icon must be created once the event loop is running (macOS).
             Event::NewEvents(StartCause::Init) => {
-                let builder = TrayIconBuilder::new()
-                    .with_menu(Box::new(menu.clone()))
-                    .with_tooltip("AtB card reader");
+                let builder = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip(APP_NAME);
                 #[cfg(target_os = "macos")]
                 let builder = builder.with_icon_templated(make_icon());
                 #[cfg(not(target_os = "macos"))]
                 let builder = builder.with_icon(make_icon());
                 tray = Some(builder.build().expect("create tray icon"));
             }
-            Event::UserEvent(UserEvent::Menu(e)) if e.id == *quit_item.id() => {
-                tray.take();
-                *control_flow = ControlFlow::Exit;
-            }
-            Event::UserEvent(UserEvent::Menu(e)) if e.id == *autostart_item.id() => {
-                // The check mark has already flipped; it shows the wanted state.
-                let want = autostart_item.is_checked();
-                if let Some(a) = &autostart {
-                    let result = if want { a.enable() } else { a.disable() };
-                    if let Err(err) = result {
-                        autostart_item.set_checked(!want);
-                        notify("Could not change start-at-login", &err.to_string());
+
+            Event::UserEvent(UserEvent::Menu(e)) => {
+                if e.id == *ui.quit.id() {
+                    tray.take();
+                    *control_flow = ControlFlow::Exit;
+                } else if e.id == *ui.full.id() {
+                    settings.copy_full = ui.full.is_checked();
+                    settings.save();
+                } else if e.id == *ui.autostart.id() {
+                    // The check mark has already flipped; it shows the wanted state.
+                    let want = ui.autostart.is_checked();
+                    if let Some(a) = &autostart {
+                        let result = if want { a.enable() } else { a.disable() };
+                        if let Err(err) = result {
+                            log(&format!("Could not change autostart: {err}"));
+                            ui.autostart.set_checked(!want);
+                            notify(&lang.t(Msg::AutostartFailedTitle), &err.to_string());
+                        }
+                    }
+                } else if let Some(choice) = ui.language_choice(&e) {
+                    settings.language = choice;
+                    settings.save();
+                    ui.apply(&settings, status.as_ref(), last_copied.as_deref());
+                    if let (Some(tray), Some(n)) = (&tray, &last_copied) {
+                        let _ = tray.set_tooltip(Some(choice.resolve().t(Msg::TooltipLastCopied(n))));
                     }
                 }
             }
+
             Event::UserEvent(UserEvent::Card(ev)) => match ev {
-                card::Event::Status(s) => status_item.set_text(s),
-                card::Event::Error(msg) => notify("Could not read card", &msg),
-                card::Event::Read { serial } => match card::text_to_copy(serial, full_item.is_checked()) {
-                    Err(msg) => notify("Unexpected card number", &msg),
+                card::Event::Status(s) => {
+                    if let ReaderStatus::ServiceUnavailable(detail) = &s {
+                        log(&format!("Smart card service unavailable: {detail}"));
+                    }
+                    ui.status.set_text(lang.t(Msg::Status(&s)));
+                    status = Some(s);
+                }
+                card::Event::Error(e) => {
+                    log(&format!("Card error: {e:?}"));
+                    notify(&lang.t(Msg::ReadFailedTitle), &lang.t(Msg::ReadError(&e)));
+                }
+                card::Event::Read { serial } => match card::text_to_copy(serial, settings.copy_full) {
+                    Err(e) => notify(&lang.t(Msg::UnexpectedNumberTitle), &lang.t(Msg::UnexpectedSerial(&e))),
                     Ok(text) => match copy_to_clipboard(&mut clipboard, &text) {
                         Ok(()) => {
-                            last_item.set_text(format!("Last copied: {text}"));
+                            ui.last.set_text(lang.t(Msg::LastCopied(&text)));
                             if let Some(tray) = &tray {
-                                let _ = tray.set_tooltip(Some(format!("AtB card reader — last copied {text}")));
+                                let _ = tray.set_tooltip(Some(lang.t(Msg::TooltipLastCopied(&text))));
                             }
-                            notify(&format!("{text} read and copied to clipboard"), "Paste it into the registration form.");
+                            notify(&lang.t(Msg::CopiedTitle(&text)), &lang.t(Msg::CopiedBody));
+                            last_copied = Some(text);
                         }
-                        Err(e) => notify("Could not copy card number", &e),
+                        Err(e) => {
+                            log(&format!("Clipboard error: {e}"));
+                            notify(&lang.t(Msg::CopyFailedTitle), &e);
+                        }
                     },
                 },
             },
@@ -128,7 +152,150 @@ fn main() {
     });
 }
 
-const APP_NAME: &str = "AtB Card Reader";
+// MARK: - Menu
+
+struct Ui {
+    status: MenuItem,
+    last: MenuItem,
+    full: CheckMenuItem,
+    autostart: CheckMenuItem,
+    lang_system: CheckMenuItem,
+    lang_nb: CheckMenuItem,
+    lang_en: CheckMenuItem,
+    quit: MenuItem,
+}
+
+impl Ui {
+    /// Builds the menu. Texts are filled in by [`Ui::apply`].
+    fn new(settings: &Settings, autostart: &Option<AutoLaunch>) -> (Self, Menu) {
+        let ui = Ui {
+            status: MenuItem::new("", false, None),
+            last: MenuItem::new("", false, None),
+            full: CheckMenuItem::new("", true, settings.copy_full, None),
+            autostart: CheckMenuItem::new(
+                "",
+                autostart.is_some(),
+                autostart.as_ref().is_some_and(|a| a.is_enabled().unwrap_or(false)),
+                None,
+            ),
+            lang_system: CheckMenuItem::new("", true, false, None),
+            lang_nb: CheckMenuItem::new(i18n::NORWEGIAN, true, false, None),
+            lang_en: CheckMenuItem::new(i18n::ENGLISH, true, false, None),
+            quit: MenuItem::new("", true, None),
+        };
+        let language = Submenu::with_items(
+            i18n::LANGUAGE_MENU,
+            true,
+            &[&ui.lang_system, &PredefinedMenuItem::separator(), &ui.lang_nb, &ui.lang_en],
+        )
+        .expect("build language menu");
+        let menu = Menu::new();
+        menu.append_items(&[
+            &ui.status,
+            &ui.last,
+            &PredefinedMenuItem::separator(),
+            &ui.full,
+            &ui.autostart,
+            &language,
+            &PredefinedMenuItem::separator(),
+            &ui.quit,
+        ])
+        .expect("build menu");
+        (ui, menu)
+    }
+
+    /// Sets every text in the current language, and the language check marks.
+    fn apply(&self, settings: &Settings, status: Option<&ReaderStatus>, last: Option<&str>) {
+        let lang = settings.language.resolve();
+        self.status.set_text(status.map_or_else(|| lang.t(Msg::Starting), |s| lang.t(Msg::Status(s))));
+        self.last.set_text(last.map_or_else(|| lang.t(Msg::NothingCopied), |n| lang.t(Msg::LastCopied(n))));
+        self.full.set_text(lang.t(Msg::CopyFull));
+        self.autostart.set_text(lang.t(Msg::StartAtLogin));
+        self.lang_system.set_text(lang.t(Msg::SystemLanguage));
+        self.quit.set_text(lang.t(Msg::Quit));
+        // Acts like radio buttons: set all three, since clicking toggles the clicked one.
+        self.lang_system.set_checked(settings.language == LangChoice::System);
+        self.lang_nb.set_checked(settings.language == LangChoice::Fixed(Lang::Nb));
+        self.lang_en.set_checked(settings.language == LangChoice::Fixed(Lang::En));
+    }
+
+    fn language_choice(&self, e: &MenuEvent) -> Option<LangChoice> {
+        if e.id == *self.lang_system.id() {
+            Some(LangChoice::System)
+        } else if e.id == *self.lang_nb.id() {
+            Some(LangChoice::Fixed(Lang::Nb))
+        } else if e.id == *self.lang_en.id() {
+            Some(LangChoice::Fixed(Lang::En))
+        } else {
+            None
+        }
+    }
+}
+
+// MARK: - Settings and files
+
+/// Per-user folder for settings, the log, the autostart marker and the toast icon.
+fn data_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("reisekort-til-utklippstavle"))
+}
+
+/// Saved as `key=value` lines in `settings` in the data dir.
+struct Settings {
+    language: LangChoice,
+    copy_full: bool,
+}
+
+impl Settings {
+    fn path() -> Option<PathBuf> {
+        data_dir().map(|d| d.join("settings"))
+    }
+
+    fn load() -> Self {
+        let mut settings = Settings { language: LangChoice::System, copy_full: false };
+        let text = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        for line in text.lines() {
+            match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+                Some(("language", v)) => {
+                    if let Some(choice) = LangChoice::parse(v) {
+                        settings.language = choice;
+                    }
+                }
+                Some(("copy_full", v)) => settings.copy_full = v == "true",
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        let text = format!("language={}\ncopy_full={}\n", self.language.as_str(), self.copy_full);
+        let result = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text));
+        if let Err(e) = result {
+            log(&format!("Could not save settings: {e}"));
+        }
+    }
+}
+
+/// Appends a line to card-reader.log in the data dir. Release builds on
+/// Windows have no console, so this is where problems show up.
+fn log(msg: &str) {
+    eprintln!("{msg}");
+    let Some(dir) = data_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("card-reader.log")) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
+// MARK: - Start at login
 
 fn autostart() -> Option<AutoLaunch> {
     let exe = std::env::current_exe().ok()?;
@@ -147,7 +314,7 @@ fn enable_autostart_on_first_run(autostart: &AutoLaunch) {
     if cfg!(debug_assertions) {
         return;
     }
-    let Some(dir) = dirs::config_dir().map(|d| d.join("atb-card-reader")) else { return };
+    let Some(dir) = data_dir() else { return };
     let marker = dir.join("autostart-configured");
     if marker.exists() {
         return;
@@ -158,11 +325,14 @@ fn enable_autostart_on_first_run(autostart: &AutoLaunch) {
     }
 }
 
+// MARK: - Command line
+
 fn run_once() -> ! {
+    let lang = i18n::system_lang();
     let mut code = 1;
     card::watch(|ev| match ev {
         card::Event::Status(s) => {
-            eprintln!("{s}");
+            eprintln!("{}", lang.t(Msg::Status(&s)));
             true
         }
         card::Event::Read { serial } => {
@@ -172,12 +342,14 @@ fn run_once() -> ! {
             false
         }
         card::Event::Error(e) => {
-            eprintln!("error: {e}");
+            eprintln!("error: {} ({e:?})", lang.t(Msg::ReadError(&e)));
             false
         }
     });
     std::process::exit(code);
 }
+
+// MARK: - Clipboard and notifications
 
 fn copy_to_clipboard(clipboard: &mut Option<arboard::Clipboard>, text: &str) -> Result<(), String> {
     if clipboard.is_none() {
@@ -209,11 +381,43 @@ fn set_notification_identity() {
     let _ = notify_rust::set_application(&bundle_id);
 }
 
+/// Windows only shows toasts from an app identity (AppUserModelID) it knows.
+/// notify-rust otherwise borrows PowerShell's, which many machines silently
+/// drop. Registering our own under HKCU works without admin rights and
+/// without depending on how the app was installed.
+#[cfg(windows)]
+fn register_notification_identity() {
+    let result = (|| -> Result<(), String> {
+        let key = windows_registry::CURRENT_USER
+            .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+            .map_err(|e| e.to_string())?;
+        key.set_string("DisplayName", APP_NAME).map_err(|e| e.to_string())?;
+        if let Some(dir) = data_dir() {
+            let icon = dir.join("toast-icon.png");
+            if std::fs::create_dir_all(&dir).is_ok()
+                && std::fs::write(&icon, include_bytes!("../icons/icon-256.png")).is_ok()
+            {
+                key.set_string("IconUri", icon.to_string_lossy()).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        log(&format!("Could not register notification identity: {e}"));
+    }
+}
+
 /// Shown off the main thread so a slow notification service never blocks the UI.
 fn notify(summary: &str, body: &str) {
     let (summary, body) = (summary.to_owned(), body.to_owned());
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new().summary(&summary).body(&body).show();
+        let mut n = notify_rust::Notification::new();
+        n.summary(&summary).body(&body);
+        #[cfg(windows)]
+        n.app_id(APP_ID);
+        if let Err(e) = n.show() {
+            log(&format!("Notification failed ({summary}): {e}"));
+        }
     });
 }
 

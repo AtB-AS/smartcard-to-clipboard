@@ -1,4 +1,4 @@
-# AtB Card Reader
+# Reisekort til utklippstavle
 
 A small app that reads the number of an AtB travel card and copies it to the
 clipboard, so you can paste it into the card registration page instead of
@@ -21,10 +21,10 @@ Download the installer for your computer from the
 
 | Computer | File to download |
 |---|---|
-| Mac | `AtB-Card-Reader-…-macOS.dmg` |
-| Windows | `AtB-Card-Reader-…-Windows-setup.exe` |
+| Mac | `Reisekort-til-utklippstavle-…-macOS.dmg` |
+| Windows | `Reisekort-til-utklippstavle-…-Windows-setup.exe` |
 
-- **Mac:** open the `.dmg` and drag **AtB Card Reader** into **Applications**.
+- **Mac:** open the `.dmg` and drag **Reisekort til utklippstavle** into **Applications**.
   Then open it once from Applications.
 - **Windows:** run the `-setup.exe` and follow the steps. You don't need to be
   an administrator.
@@ -42,27 +42,39 @@ Windows `.msi` file, which is made for installing on many PCs at once.
 - To read another card, take the first one off and put the next one on.
 - The app lives in the **menu bar** at the top of the screen (Mac) or the
   **system tray** at the bottom right (Windows), as a small card icon.
-  Click it to see the last number copied, or to quit.
+  Click it to see the last number copied, change settings or quit.
 
 ### If something doesn't work
 
 | What you see | What to do |
 |---|---|
-| No notification when you put the card on | Check the card icon is in the menu bar or system tray. If not, open AtB Card Reader again. Check that the reader is plugged in. |
+| No notification when you put the card on | Check the card icon is in the menu bar or system tray. If not, open Reisekort til utklippstavle again. Check that the reader is plugged in. |
 | "This doesn't look like an AtB travel card" | The card isn't an AtB travel card, or it's a type the app doesn't know. |
 | "Lost contact with the card" | The card moved while being read. Lift it off, put it back and hold it still. |
-| The number is copied but no notification shows | Notifications may be turned off for the app, or Focus/Do Not Disturb is on. The number is still on the clipboard. |
+| The number is copied but no notification shows | Notifications may be turned off for **Reisekort til utklippstavle** in system settings, or Focus/Do Not Disturb is on. The number is still on the clipboard. |
+
+If you need help, the app writes problems to a log file that you can send to
+support:
+
+- **Mac:** `~/Library/Application Support/reisekort-til-utklippstavle/card-reader.log`
+- **Windows:** `%APPDATA%\reisekort-til-utklippstavle\card-reader.log`
 
 ## Menu options
 
 Click the card icon to get:
 
-- **Copy full 16-digit number instead of serial**: by default the app copies
-  the card's serial number (8 or 9 digits, e.g. `12011737`). Tick this to copy
-  the full number printed on the card instead (e.g. `1616000120117373`).
+- **Copy full card number (16 digits)**: by default the app copies the card's
+  serial number (8 or 9 digits, e.g. `12011737`). Tick this to copy the full
+  number printed on the card instead (e.g. `1616000120117373`).
 - **Start automatically at login**: on by default. Untick to stop the app
   starting when you log in.
+- **Språk / Language**: the app speaks Norwegian (bokmål) or English. By
+  default it follows your computer's language: Norwegian if the computer is set
+  to Norwegian (bokmål or nynorsk), English otherwise. Pick **Norsk** or
+  **English** to override that.
 - **Quit**
+
+Your choices are remembered when the app restarts.
 
 ---
 
@@ -122,7 +134,8 @@ needed.
 ```
 reader/                  The app (Rust)
   src/card.rs            Card reading, number formats, reader watching, tests
-  src/main.rs            Tray icon, menu, clipboard, notifications, autostart
+  src/i18n.rs            All user-facing text, in Norwegian and English
+  src/main.rs            Tray icon, menu, settings, clipboard, notifications, autostart
   icons/                 App icons for the installers
   Cargo.toml             Dependencies and installer settings
 .github/workflows/
@@ -144,7 +157,18 @@ card.swift, build.sh     Early macOS-only prototype for exploring cards (see bel
 - **Clipboard:** [`arboard`](https://crates.io/crates/arboard).
 - **Notifications:** [`notify-rust`](https://crates.io/crates/notify-rust). On
   macOS the notification is posted as the app bundle's identifier; a bare
-  development binary posts as Terminal.
+  development binary posts as Terminal. On Windows the app registers its own
+  identity (`no.atb.reisekort-til-utklippstavle`) under
+  `HKCU\Software\Classes\AppUserModelId` at startup and posts toasts with it.
+  Without that, toasts borrow PowerShell's identity and are often silently
+  dropped. Failed notifications are written to the log file.
+- **Language:** [`sys-locale`](https://crates.io/crates/sys-locale) reads the
+  OS language; any `nb`, `nn` or `no` locale gives Norwegian (bokmål), anything
+  else English. All user-facing text lives in `src/i18n.rs`; `card.rs` reports
+  statuses and errors as types, not text. Log messages stay in English.
+- **Settings:** language and "copy full number" are saved as `key=value` lines
+  in `settings` in the app's data folder (`~/Library/Application Support/reisekort-til-utklippstavle/`
+  on Mac, `%APPDATA%\reisekort-til-utklippstavle\` on Windows), next to the log.
 - **Start at login:** [`auto-launch`](https://crates.io/crates/auto-launch)
   (a LaunchAgent on macOS, the registry `Run` key on Windows). It's switched on
   the first time a release build runs; a marker file in the user's config
@@ -231,6 +255,6 @@ It's kept for exploring new card types; the app doesn't depend on it.
 |---|---|
 | Reading cards, clipboard, notifications on macOS | Tested with real cards |
 | Installers built by the release workflow | Not run yet |
-| Windows | Compiles; not tested on a Windows PC |
+| Windows | Card reading and clipboard tested; notifications fixed but not yet retested |
 | Linux | Not tested |
 | Code signing | Not set up |
