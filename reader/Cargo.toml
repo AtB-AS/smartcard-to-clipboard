@@ -1,0 +1,47 @@
+[package]
+name = "card-reader"
+version = "0.1.0"
+edition = "2024"
+description = "Copies the number of an AtB travel card to the clipboard when it is scanned."
+authors = ["AtB"]
+
+[dependencies]
+anyhow = "1.0.105"
+arboard = "3.7.0"
+auto-launch = "0.6.0"
+dirs = "7.0.0"
+notify-rust = "4.19.0"
+pcsc = "2.9.0"
+tao = "0.38.0"
+tray-icon = "0.27.0"
+
+[profile.release]
+strip = true
+lto = true
+
+# Installers, built with `cargo packager --release`. See .github/workflows/release.yml.
+[package.metadata.packager]
+product-name = "AtB Card Reader"
+identifier = "no.atb.card-reader"
+publisher = "AtB"
+category = "Utility"
+icons = [
+    "icons/icon.icns",
+    "icons/icon.ico",
+    "icons/icon-32.png",
+    "icons/icon-128.png",
+    "icons/icon-256.png",
+    "icons/icon-512.png",
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+# Menu bar only: no Dock icon, no app switcher entry.
+background-app = true
+
+[package.metadata.packager.nsis]
+# Installs without admin rights, for staff whose accounts are not administrators.
+installer-mode = "currentUser"
+
+[package.metadata.packager.deb]
+depends = ["pcscd", "libpcsclite1", "libgtk-3-0", "libayatana-appindicator3-1", "libxdo3"]

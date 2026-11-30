@@ -1,0 +1,16 @@
+# Rust build output
+/reader/target/
+
+# Installers built locally with cargo-packager
+/reader/dist/
+
+# Compiled prototype binary (build with ./build.sh)
+/card
+
+# macOS
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp
